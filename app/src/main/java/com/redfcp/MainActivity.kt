@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
@@ -125,7 +126,7 @@ class TimelineView(ctx: Context) : View(ctx) {
         p.color = Color.RED
         p.strokeWidth = 4f
         canvas.drawLine(px, 0f, px, height.toFloat(), p)
-        val tri = android.graphics.Path()
+        val tri = Path()
         tri.moveTo(px - 14f, 0f)
         tri.lineTo(px + 14f, 0f)
         tri.lineTo(px, 24f)
@@ -165,9 +166,22 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // MPV pehle start karo, screen baad me banao
+        MPVLib.create(this)
+        MPVLib.setOptionString("vo", "gpu")
+        MPVLib.setOptionString("gpu-context", "android")
+        MPVLib.setOptionString("gpu-api", "opengl")
+        MPVLib.setOptionString("opengl-es", "yes")
+        MPVLib.setOptionString("hwdec", "no")
+        MPVLib.setOptionString("idle", "yes")
+        MPVLib.setOptionString("keep-open", "yes")
+        MPVLib.init()
+
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Color.rgb(34, 34, 34))
+
         val topBar = LinearLayout(this)
         topBar.gravity = Gravity.CENTER_VERTICAL
         val addBtn = Button(this)
@@ -180,12 +194,14 @@ class MainActivity : Activity() {
             startActivityForResult(intent, 1)
         }
         topBar.addView(addBtn, LinearLayout.LayoutParams(140, -2))
+
         val tc = TextView(this)
         tc.text = timecode(0)
         tc.setTextColor(Color.WHITE)
         tc.textSize = 24f
         tc.gravity = Gravity.CENTER
         topBar.addView(tc, LinearLayout.LayoutParams(0, -2, 1f))
+
         playBtn = Button(this)
         playBtn.text = "Play"
         playBtn.setOnClickListener {
@@ -196,12 +212,14 @@ class MainActivity : Activity() {
         }
         topBar.addView(playBtn, LinearLayout.LayoutParams(210, -2))
         root.addView(topBar)
+
         info = TextView(this)
         info.text = "+ dabakar ProRes proxy chuno"
         info.setTextColor(Color.LTGRAY)
         info.textSize = 13f
         info.gravity = Gravity.CENTER
         root.addView(info)
+
         val previewBox = FrameLayout(this)
         previewBox.setBackgroundColor(Color.BLACK)
         val preview = PreviewView(this)
@@ -209,6 +227,7 @@ class MainActivity : Activity() {
         pParams.gravity = Gravity.CENTER
         previewBox.addView(preview, pParams)
         root.addView(previewBox, LinearLayout.LayoutParams(-1, 0, 1f))
+
         timeline = TimelineView(this)
         timeline.onFrameChanged = { f -> tc.text = timecode(f) }
         timeline.onScrub = { f ->
@@ -218,23 +237,17 @@ class MainActivity : Activity() {
         root.addView(timeline, LinearLayout.LayoutParams(-1, tlHeight))
         setContentView(root)
 
-        MPVLib.create(this)
-        MPVLib.setOptionString("gpu-context", "android")
-        MPVLib.setOptionString("vo", "gpu")
-        MPVLib.setOptionString("hwdec", "no")
-        MPVLib.setOptionString("idle", "yes")
-        MPVLib.setOptionString("keep-open", "yes")
-        MPVLib.init()
         preview.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 MPVLib.attachSurface(holder.surface)
+                MPVLib.setOptionString("vo", "gpu")
                 MPVLib.setOptionString("force-window", "yes")
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
                 MPVLib.setPropertyString("android-surface-size", w.toString() + "x" + h.toString())
             }
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                MPVLib.setOptionString("vo", "null")
+                MPVLib.setOptionString("force-window", "no")
                 MPVLib.detachSurface()
             }
         })
@@ -286,6 +299,7 @@ class MainActivity : Activity() {
                 val w = MPVLib.getPropertyInt("width") ?: 0
                 val h = MPVLib.getPropertyInt("height") ?: 0
                 info.text = baseInfo + "  |  " + codec + " " + w + "x" + h
+                MPVLib.command(arrayOf("seek", "0", "absolute+exact"))
             }, 1500)
         } catch (e: Exception) {
             info.text = baseInfo + "  |  LOAD NAHI HUA: " + e.message
