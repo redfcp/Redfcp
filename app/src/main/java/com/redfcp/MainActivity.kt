@@ -476,7 +476,7 @@ class MainActivity : Activity() {
                 .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .build())
-            .setBufferSizeInBytes(Math.max(minBuf, 48000))
+            .setBufferSizeInBytes(Math.max(minBuf, 192000))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         audioTrack = track
@@ -484,8 +484,8 @@ class MainActivity : Activity() {
         Thread {
             var next = playStartFrame
             while (playing && gen == audioGen && next < timeline.endFrame()) {
-                val chunk = 6
-                val samples = ShortArray(24000)
+                val chunk = 24
+                val samples = ShortArray(96000)
                 val clip = timeline.clipAt(next)
                 if (clip != null) {
                     val src = clip.srcStart + (next - clip.startFrame)
@@ -497,7 +497,7 @@ class MainActivity : Activity() {
                     if (data != null) {
                         val validFrames = Math.min(chunk,
                             clip.startFrame + clip.durFrames - next)
-                        val validSamples = validFrames * 2000
+                        val validSamples = validFrames * 4000
                         System.arraycopy(data, 0, samples, 0,
                             Math.min(validSamples, Math.min(data.size, samples.size)))
                     }
