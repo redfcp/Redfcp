@@ -388,6 +388,7 @@ class MainActivity : Activity() {
     lateinit var playBtn: Button
     lateinit var blackOverlay: View
     external fun engineVersion(): String
+    external fun engineProbe(fd: Int): String
 
     fun showFrame(frame: Int) {
         if (!loaded || !::blackOverlay.isInitialized) return
@@ -741,6 +742,14 @@ class MainActivity : Activity() {
         savedName = name
         savedFrames = frames
         savedPlayhead = 0
+        try {
+            val pfd2 = contentResolver.openFileDescriptor(uri, "r")
+            val fd2 = pfd2!!.detachFd()
+            baseInfo = baseInfo + "  |  " + engineProbe(fd2)
+            info.text = baseInfo
+        } catch (e: Exception) {
+            info.text = baseInfo + "  |  Engine jaanch fail"
+        }
         loaded = false
         saveState()
         loadSaved()
