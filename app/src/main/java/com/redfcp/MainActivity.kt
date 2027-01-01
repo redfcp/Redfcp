@@ -484,9 +484,18 @@ class MainActivity : Activity() {
         Thread {
             var next = playStartFrame
             while (playing && gen == audioGen && next < timeline.endFrame()) {
-                val chunk = 24
-                val samples = ShortArray(96000)
                 val clip = timeline.clipAt(next)
+                var chunk = 24
+                if (clip != null) {
+                    chunk = Math.min(24, clip.startFrame + clip.durFrames - next)
+                } else {
+                    val nextStart = timeline.clips
+                        .filter { it.track == 0 && it.startFrame > next }
+                        .minOfOrNull { it.startFrame }
+                    if (nextStart != null) chunk = Math.min(24, nextStart - next)
+                }
+                if (chunk <= 0) chunk = 1
+                val samples = ShortArray(chunk * 4000)
                 if (clip != null) {
                     val src = clip.srcStart + (next - clip.startFrame)
                     val data = try {
@@ -495,11 +504,8 @@ class MainActivity : Activity() {
                         null
                     }
                     if (data != null) {
-                        val validFrames = Math.min(chunk,
-                            clip.startFrame + clip.durFrames - next)
-                        val validSamples = validFrames * 4000
                         System.arraycopy(data, 0, samples, 0,
-                            Math.min(validSamples, Math.min(data.size, samples.size)))
+                            Math.min(data.size, samples.size))
                     }
                 }
                 track.write(samples, 0, samples.size)
