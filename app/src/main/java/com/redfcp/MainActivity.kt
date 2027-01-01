@@ -146,6 +146,11 @@ class TimelineView(ctx: Context) : View(ctx) {
 }
 
 class MainActivity : Activity() {
+
+    companion object {
+        var mpvStarted = false
+    }
+
     var playing = false
     var loaded = false
     var surfaceReady = false
@@ -214,15 +219,18 @@ class MainActivity : Activity() {
         savedFrames = prefs.getInt("frames", 0)
         savedPlayhead = prefs.getInt("playhead", 0)
 
-        MPVLib.create(this)
-        MPVLib.setOptionString("vo", "gpu")
-        MPVLib.setOptionString("gpu-context", "android")
-        MPVLib.setOptionString("gpu-api", "opengl")
-        MPVLib.setOptionString("opengl-es", "yes")
-        MPVLib.setOptionString("hwdec", "no")
-        MPVLib.setOptionString("idle", "yes")
-        MPVLib.setOptionString("keep-open", "yes")
-        MPVLib.init()
+        if (!mpvStarted) {
+            MPVLib.create(applicationContext)
+            MPVLib.setOptionString("vo", "gpu")
+            MPVLib.setOptionString("gpu-context", "android")
+            MPVLib.setOptionString("gpu-api", "opengl")
+            MPVLib.setOptionString("opengl-es", "yes")
+            MPVLib.setOptionString("hwdec", "no")
+            MPVLib.setOptionString("idle", "yes")
+            MPVLib.setOptionString("keep-open", "yes")
+            MPVLib.init()
+            mpvStarted = true
+        }
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -300,24 +308,30 @@ class MainActivity : Activity() {
                 MPVLib.setOptionString("vo", "gpu")
                 MPVLib.setOptionString("force-window", "yes")
                 surfaceReady = true
+                if (loaded) {
+                    handler.postDelayed({
+                        val sec = timeline.playheadFrame.toDouble() / FPS
+                        MPVLib.command(arrayOf("seek", sec.toString(), "absolute+exact"))
+                    }, 400)
+                }
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
                 MPVLib.setPropertyString("android-surface-size", w.toString() + "x" + h.toString())
-                if (w > 0 && h > 0) {
-                    if (!loaded) {
-                        loadSaved()
-                    } else if (!playing) {
-                        val sec = timeline.playheadFrame.toDouble() / FPS
-                        MPVLib.command(arrayOf("seek", sec.toString(), "absolute+exact"))
-                    }
+                if (w > 0 && h > 0 && !loaded) {
+                    loadSaved()
                 }
             }
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 surfaceReady = false
+                MPVLib.setOptionString("vo", "null")
                 MPVLib.setOptionString("force-window", "no")
                 MPVLib.detachSurface()
             }
         })
+    }
+
+    override fun onBackPressed() {
+        moveTaskToBack(true)
     }
 
     override fun onPause() {
@@ -328,11 +342,6 @@ class MainActivity : Activity() {
             playBtn.text = "Play"
             MPVLib.setPropertyBoolean("pause", true)
         }
-    }
-
-    override fun onDestroy() {
-        MPVLib.destroy()
-        super.onDestroy()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
