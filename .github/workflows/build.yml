@@ -39,6 +39,7 @@ jobs:
             --arch=aarch64 \
             --cpu=armv8-a \
             --enable-cross-compile \
+            --enable-pic \
             --cc=$TOOLCHAIN/bin/aarch64-linux-android26-clang \
             --cxx=$TOOLCHAIN/bin/aarch64-linux-android26-clang++ \
             --ar=$TOOLCHAIN/bin/llvm-ar \
