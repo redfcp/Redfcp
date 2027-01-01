@@ -17,7 +17,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.MediaController
 import android.widget.TextView
 import android.widget.VideoView
 
@@ -41,8 +40,8 @@ class TimelineView(ctx: Context) : View(ctx) {
     var onScrub: ((Int) -> Unit)? = null
     val pxPerFrame = 4f
     val leftPad = 100f
-    val rulerH = 64f
-    val trackH = 92f
+    val rulerH = 56f
+    val trackH = 60f
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
 
     fun setFrame(f: Int) {
@@ -70,50 +69,49 @@ class TimelineView(ctx: Context) : View(ctx) {
             if (frame % FPS == 0) {
                 p.color = Color.LTGRAY
                 p.strokeWidth = 2f
-                canvas.drawLine(x, rulerH - 26f, x, rulerH, p)
+                canvas.drawLine(x, rulerH - 24f, x, rulerH, p)
                 if ((frame / FPS) % 2 == 0) {
-                    p.textSize = 24f
-                    canvas.drawText(timecode(frame), x + 6f, 30f, p)
+                    p.textSize = 23f
+                    canvas.drawText(timecode(frame), x + 6f, 28f, p)
                 }
             } else if (frame % 6 == 0) {
                 p.color = Color.GRAY
                 p.strokeWidth = 1f
-                canvas.drawLine(x, rulerH - 14f, x, rulerH, p)
+                canvas.drawLine(x, rulerH - 13f, x, rulerH, p)
             }
             frame++
         }
         val names = arrayOf("V1", "A1", "A2")
         for (t in 0..2) {
-            val top = rulerH + 10f + t * (trackH + 10f)
+            val top = rulerH + 8f + t * (trackH + 8f)
             p.color = Color.rgb(52, 52, 52)
             canvas.drawRect(0f, top, width.toFloat(), top + trackH, p)
             p.color = Color.rgb(75, 75, 75)
             canvas.drawRect(0f, top, leftPad - 6f, top + trackH, p)
             p.color = Color.WHITE
-            p.textSize = 34f
-            canvas.drawText(names[t], 22f, top + trackH / 2 + 12f, p)
+            p.textSize = 32f
+            canvas.drawText(names[t], 22f, top + trackH / 2 + 11f, p)
         }
         for (c in clips) {
-            val top = rulerH + 10f + c.track * (trackH + 10f)
+            val top = rulerH + 8f + c.track * (trackH + 8f)
             val x1 = leftPad + c.startFrame * pxPerFrame
             val x2 = leftPad + (c.startFrame + c.durFrames) * pxPerFrame
             p.color = if (c.track == 0) Color.rgb(140, 190, 230) else Color.rgb(160, 220, 160)
-            canvas.drawRect(x1 + 2f, top + 4f, x2 - 2f, top + trackH - 4f, p)
+            canvas.drawRect(x1 + 2f, top + 3f, x2 - 2f, top + trackH - 3f, p)
             p.color = Color.BLACK
-            p.textSize = 26f
-            canvas.drawText(c.name, x1 + 14f, top + 38f, p)
-            p.textSize = 23f
-            canvas.drawText(timecode(c.durFrames), x1 + 14f, top + 72f, p)
+            p.textSize = 25f
+            canvas.drawText(c.name, x1 + 14f, top + 28f, p)
+            p.textSize = 22f
+            canvas.drawText(timecode(c.durFrames), x1 + 14f, top + 54f, p)
         }
         val px = leftPad + playheadFrame * pxPerFrame
         p.color = Color.RED
         p.strokeWidth = 4f
         canvas.drawLine(px, 0f, px, height.toFloat(), p)
-        p.style = Paint.Style.FILL
         val tri = android.graphics.Path()
-        tri.moveTo(px - 16f, 0f)
-        tri.lineTo(px + 16f, 0f)
-        tri.lineTo(px, 28f)
+        tri.moveTo(px - 15f, 0f)
+        tri.lineTo(px + 15f, 0f)
+        tri.lineTo(px, 26f)
         tri.close()
         canvas.drawPath(tri, p)
         p.strokeWidth = 1f
@@ -121,8 +119,7 @@ class TimelineView(ctx: Context) : View(ctx) {
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.action == MotionEvent.ACTION_DOWN || e.action == MotionEvent.ACTION_MOVE) {
-            val f = Math.round((e.x - leftPad) / pxPerFrame)
-            setFrame(f)
+            setFrame(Math.round((e.x - leftPad) / pxPerFrame))
             onScrub?.invoke(playheadFrame)
             return true
         }
@@ -133,6 +130,7 @@ class TimelineView(ctx: Context) : View(ctx) {
 class MainActivity : Activity() {
     var playing = false
     var hasVideo = false
+    var ready = false
     val handler = Handler(Looper.getMainLooper())
     lateinit var timeline: TimelineView
     lateinit var info: TextView
@@ -142,11 +140,8 @@ class MainActivity : Activity() {
     val tick = object : Runnable {
         override fun run() {
             if (playing) {
-                if (hasVideo) {
-                    timeline.setFrame(video.currentPosition * FPS / 1000)
-                } else {
-                    timeline.setFrame(timeline.playheadFrame + 1)
-                }
+                if (hasVideo) timeline.setFrame(video.currentPosition * FPS / 1000)
+                else timeline.setFrame(timeline.playheadFrame + 1)
                 handler.postDelayed(this, 1000L / FPS)
             }
         }
@@ -157,7 +152,6 @@ class MainActivity : Activity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Color.rgb(34, 34, 34))
-
         val topBar = LinearLayout(this)
         topBar.gravity = Gravity.CENTER_VERTICAL
         val addBtn = Button(this)
@@ -184,30 +178,23 @@ class MainActivity : Activity() {
             if (playing) {
                 if (hasVideo) video.start()
                 handler.post(tick)
-            } else {
-                if (hasVideo) video.pause()
-            }
+            } else if (hasVideo) video.pause()
         }
         topBar.addView(playBtn, LinearLayout.LayoutParams(220, -2))
         root.addView(topBar)
-
         info = TextView(this)
         info.text = "+ dabakar clip chuno"
         info.setTextColor(Color.LTGRAY)
         info.textSize = 14f
         info.gravity = Gravity.CENTER
         root.addView(info)
-
         video = VideoView(this)
         video.setBackgroundColor(Color.BLACK)
         root.addView(video, LinearLayout.LayoutParams(-1, 0, 1f))
-
         timeline = TimelineView(this)
         timeline.onFrameChanged = { f -> tc.text = timecode(f) }
-        timeline.onScrub = { f ->
-            if (hasVideo && !playing) video.seekTo(f * 1000 / FPS)
-        }
-        val tlHeight = (300 * resources.displayMetrics.density).toInt()
+        timeline.onScrub = { f -> if (hasVideo && !playing) video.seekTo(f * 1000 / FPS) }
+        val tlHeight = (205 * resources.displayMetrics.density).toInt()
         root.addView(timeline, LinearLayout.LayoutParams(-1, tlHeight))
         setContentView(root)
     }
@@ -241,18 +228,20 @@ class MainActivity : Activity() {
         }
         val frames = if (durMs > 0) (durMs * FPS / 1000).toInt() else 5 * FPS
         val mb = String.format("%.1f", size / 1048576.0)
-        info.text = name + "  |  " + mb + " MB  |  " + w + "x" + h + "  |  " + timecode(frames)
+        val base = name + "  |  " + mb + " MB  |  " + w + "x" + h + "  |  " + timecode(frames)
+        info.text = base + "  |  taiyaar ho rahi hai..."
         timeline.addClip(name, frames)
-        try {
-            video.setVideoURI(uri)
-            hasVideo = true
-            video.setOnPreparedListener { it.seekTo(1) }
-            video.setOnErrorListener { _, what, extra ->
-                info.text = name + "  |  PLAY NAHI HUA, error " + what + "/" + extra
-                true
-            }
-        } catch (e: Exception) {
-            info.text = name + "  |  PLAY NAHI HUA"
+        ready = false
+        hasVideo = true
+        video.setOnPreparedListener {
+            ready = true
+            info.text = base + "  |  READY"
+            video.seekTo(1)
         }
+        video.setOnErrorListener { _, what, extra ->
+            info.text = base + "  |  PLAY NAHI HUA, error " + what + "/" + extra
+            true
+        }
+        video.setVideoURI(uri)
     }
 }
