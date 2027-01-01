@@ -6,7 +6,9 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.SurfaceTexture
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -14,11 +16,12 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.VideoView
 
 val FPS = 24
 
@@ -129,21 +132,51 @@ class TimelineView(ctx: Context) : View(ctx) {
 
 class MainActivity : Activity() {
     var playing = false
-    var hasVideo = false
     var ready = false
+    var surface: Surface? = null
+    var pendingUri: Uri? = null
+    var baseInfo = ""
     val handler = Handler(Looper.getMainLooper())
+    val player = MediaPlayer()
     lateinit var timeline: TimelineView
     lateinit var info: TextView
-    lateinit var video: VideoView
     lateinit var playBtn: Button
 
     val tick = object : Runnable {
         override fun run() {
             if (playing) {
-                if (hasVideo) timeline.setFrame(video.currentPosition * FPS / 1000)
-                else timeline.setFrame(timeline.playheadFrame + 1)
+                if (ready) {
+                    try { timeline.setFrame(player.currentPosition * FPS / 1000) } catch (e: Exception) {}
+                } else {
+                    timeline.setFrame(timeline.playheadFrame + 1)
+                }
                 handler.postDelayed(this, 1000L / FPS)
             }
+        }
+    }
+
+    fun loadVideo(uri: Uri) {
+        val s = surface
+        if (s == null) {
+            pendingUri = uri
+            return
+        }
+        try {
+            player.reset()
+            player.setSurface(s)
+            player.setDataSource(this, uri)
+            player.setOnPreparedListener {
+                ready = true
+                info.text = baseInfo + "  |  READY"
+                player.seekTo(1)
+            }
+            player.setOnErrorListener { _, what, extra ->
+                info.text = baseInfo + "  |  PLAY NAHI HUA, error " + what + "/" + extra
+                true
+            }
+            player.prepareAsync()
+        } catch (e: Exception) {
+            info.text = baseInfo + "  |  PLAY NAHI HUA: " + e.message
         }
     }
 
@@ -176,9 +209,9 @@ class MainActivity : Activity() {
             playing = !playing
             playBtn.text = if (playing) "Pause" else "Play"
             if (playing) {
-                if (hasVideo) video.start()
+                if (ready) player.start()
                 handler.post(tick)
-            } else if (hasVideo) video.pause()
+            } else if (ready) player.pause()
         }
         topBar.addView(playBtn, LinearLayout.LayoutParams(220, -2))
         root.addView(topBar)
@@ -188,12 +221,21 @@ class MainActivity : Activity() {
         info.textSize = 14f
         info.gravity = Gravity.CENTER
         root.addView(info)
-        video = VideoView(this)
-        video.setBackgroundColor(Color.BLACK)
-        root.addView(video, LinearLayout.LayoutParams(-1, 0, 1f))
+        val preview = TextureView(this)
+        preview.setBackgroundColor(Color.BLACK)
+        preview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                surface = Surface(st)
+                pendingUri?.let { loadVideo(it); pendingUri = null }
+            }
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean { return true }
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+        }
+        root.addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
         timeline = TimelineView(this)
         timeline.onFrameChanged = { f -> tc.text = timecode(f) }
-        timeline.onScrub = { f -> if (hasVideo && !playing) video.seekTo(f * 1000 / FPS) }
+        timeline.onScrub = { f -> if (ready && !playing) player.seekTo(f * 1000 / FPS) }
         val tlHeight = (205 * resources.displayMetrics.density).toInt()
         root.addView(timeline, LinearLayout.LayoutParams(-1, tlHeight))
         setContentView(root)
@@ -228,20 +270,10 @@ class MainActivity : Activity() {
         }
         val frames = if (durMs > 0) (durMs * FPS / 1000).toInt() else 5 * FPS
         val mb = String.format("%.1f", size / 1048576.0)
-        val base = name + "  |  " + mb + " MB  |  " + w + "x" + h + "  |  " + timecode(frames)
-        info.text = base + "  |  taiyaar ho rahi hai..."
+        baseInfo = name + "  |  " + mb + " MB  |  " + w + "x" + h + "  |  " + timecode(frames)
+        info.text = baseInfo + "  |  taiyaar ho rahi hai..."
         timeline.addClip(name, frames)
         ready = false
-        hasVideo = true
-        video.setOnPreparedListener {
-            ready = true
-            info.text = base + "  |  READY"
-            video.seekTo(1)
-        }
-        video.setOnErrorListener { _, what, extra ->
-            info.text = base + "  |  PLAY NAHI HUA, error " + what + "/" + extra
-            true
-        }
-        video.setVideoURI(uri)
+        loadVideo(uri)
     }
 }
