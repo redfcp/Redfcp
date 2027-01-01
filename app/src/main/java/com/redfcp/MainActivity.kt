@@ -365,6 +365,9 @@ class MainActivity : Activity() {
 
     companion object {
         var mpvStarted = false
+        init {
+            System.loadLibrary("engine")
+        }
     }
 
     var playing = false
@@ -384,6 +387,7 @@ class MainActivity : Activity() {
     lateinit var info: TextView
     lateinit var playBtn: Button
     lateinit var blackOverlay: View
+    external fun engineVersion(): String
 
     fun showFrame(frame: Int) {
         if (!loaded || !::blackOverlay.isInitialized) return
@@ -621,6 +625,7 @@ class MainActivity : Activity() {
             info.text = "+ dabakar ProRes proxy chuno"
         }
         root.addView(info)
+        info.text = info.text.toString() + "  |  " + engineVersion()
 
         val previewBox = FrameLayout(this)
         previewBox.setBackgroundColor(Color.BLACK)
