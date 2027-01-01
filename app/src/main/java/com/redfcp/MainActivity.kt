@@ -8,6 +8,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
@@ -368,6 +371,8 @@ class MainActivity : Activity() {
     var lastShownFrame = -999
     var frameBusy = false
     var pendingFrame = -1
+    var audioTrack: AudioTrack? = null
+    var audioGen = 0
     val handler = Handler(Looper.getMainLooper())
     val bg = Executors.newSingleThreadExecutor()
     lateinit var timeline: TimelineView
@@ -377,6 +382,8 @@ class MainActivity : Activity() {
     external fun engineVersion(): String
     external fun engineOpen(fd: Int): String
     external fun engineFrame(seconds: Double): IntArray?
+    external fun engineAudioOpen(fd: Int): String
+    external fun engineAudioChunk(seconds: Double, duration: Double): ShortArray?
 
     fun showFrame(frame: Int) {
         if (!loaded || !::frameView.isInitialized) return
@@ -443,13 +450,73 @@ class MainActivity : Activity() {
         playStartClock = SystemClock.elapsedRealtime()
         playStartFrame = timeline.playheadFrame
         lastShownFrame = -999
+        startAudio()
         handler.post(tick)
     }
 
     fun stopPlaying() {
         playing = false
         if (::playBtn.isInitialized) playBtn.text = "Play"
+        stopAudio()
         saveState()
+    }
+
+    fun startAudio() {
+        stopAudio()
+        val gen = ++audioGen
+        val minBuf = AudioTrack.getMinBufferSize(48000,
+            AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build())
+            .setAudioFormat(AudioFormat.Builder()
+                .setSampleRate(48000)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .build())
+            .setBufferSizeInBytes(Math.max(minBuf, 48000))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        audioTrack = track
+        track.play()
+        Thread {
+            var next = playStartFrame
+            while (playing && gen == audioGen && next < timeline.endFrame()) {
+                val chunk = 6
+                val samples = ShortArray(24000)
+                val clip = timeline.clipAt(next)
+                if (clip != null) {
+                    val src = clip.srcStart + (next - clip.startFrame)
+                    val data = try {
+                        engineAudioChunk(src.toDouble() / FPS, chunk.toDouble() / FPS)
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (data != null) {
+                        val validFrames = Math.min(chunk,
+                            clip.startFrame + clip.durFrames - next)
+                        val validSamples = validFrames * 2000
+                        System.arraycopy(data, 0, samples, 0,
+                            Math.min(validSamples, Math.min(data.size, samples.size)))
+                    }
+                }
+                track.write(samples, 0, samples.size)
+                next += chunk
+            }
+        }.start()
+    }
+
+    fun stopAudio() {
+        audioGen++
+        try {
+            audioTrack?.pause()
+            audioTrack?.flush()
+            audioTrack?.release()
+        } catch (e: Exception) {
+        }
+        audioTrack = null
     }
 
     fun saveState() {
@@ -471,7 +538,11 @@ class MainActivity : Activity() {
             val result = try {
                 val pfd = contentResolver.openFileDescriptor(Uri.parse(uriStr), "r")
                 val fd = pfd!!.detachFd()
-                engineOpen(fd)
+                val v = engineOpen(fd)
+                val pfd2 = contentResolver.openFileDescriptor(Uri.parse(uriStr), "r")
+                val fd2 = pfd2!!.detachFd()
+                val a = engineAudioOpen(fd2)
+                v + "  |  " + a
             } catch (e: Exception) {
                 "File nahi mili"
             }
