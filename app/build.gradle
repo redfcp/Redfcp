@@ -32,7 +32,7 @@ android {
 dependencies {
 }
 dependencies {
-    implementation 'io.github.midasvo:libmpv:1.5.1'
+    implementation 'dev.jdtech.mpv:libmpv:0.5.0'
 }
 android {
     defaultConfig {
