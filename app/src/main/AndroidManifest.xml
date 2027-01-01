@@ -1,20 +1,17 @@
-package com.redfcp
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-import android.app.Activity
-import android.graphics.Color
-import android.os.Bundle
-import android.view.Gravity
-import android.widget.TextView
+    <application
+        android:label="redfcp"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
 
-class MainActivity : Activity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val tv = TextView(this)
-        tv.text = "redfcp\nTimeline yaha aayegi"
-        tv.setTextColor(Color.WHITE)
-        tv.textSize = 24f
-        tv.gravity = Gravity.CENTER
-        tv.setBackgroundColor(Color.rgb(34, 34, 34))
-        setContentView(tv)
-    }
-}
+</manifest>
