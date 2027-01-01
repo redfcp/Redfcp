@@ -430,7 +430,7 @@ class MainActivity : Activity() {
             val elapsed = SystemClock.elapsedRealtime() - playStartClock
             val frame = playStartFrame + (elapsed * FPS / 1000).toInt()
             if (frame >= timeline.endFrame()) {
-                stopPlaying()
+                stopPlaying(true)
                 timeline.setFrame(timeline.endFrame())
                 showFrame(timeline.playheadFrame)
                 return
@@ -454,10 +454,17 @@ class MainActivity : Activity() {
         handler.post(tick)
     }
 
-    fun stopPlaying() {
+    fun stopPlaying(drain: Boolean = false) {
         playing = false
         if (::playBtn.isInitialized) playBtn.text = "Play"
-        stopAudio()
+        if (drain) {
+            val g = audioGen
+            handler.postDelayed({
+                if (g == audioGen && !playing) stopAudio()
+            }, 800)
+        } else {
+            stopAudio()
+        }
         saveState()
     }
 
