@@ -35,7 +35,7 @@ fun timecode(frame: Int): String {
     return String.format("%02d:%02d:%02d:%02d", h, m, s, f)
 }
 
-data class Clip(val track: Int, var startFrame: Int, var durFrames: Int, val name: String)
+data class Clip(val track: Int, var startFrame: Int, var durFrames: Int, val name: String, var srcStart: Int = 0)
 
 class PreviewView(ctx: Context) : SurfaceView(ctx) {
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
@@ -54,13 +54,20 @@ class PreviewView(ctx: Context) : SurfaceView(ctx) {
 class TimelineView(ctx: Context) : View(ctx) {
     val clips = mutableListOf<Clip>()
     var playheadFrame = 0
+    var selectedStart = -1
+    var snapEnabled = true
     var onFrameChanged: ((Int) -> Unit)? = null
     var onScrub: ((Int) -> Unit)? = null
+    var onChanged: (() -> Unit)? = null
     val pxPerFrame = 4f
     val leftPad = 100f
     val rulerH = 50f
     val trackH = 48f
+    val snapFrames = 8
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    var scrubbing = false
+    var dragging = false
+    var dragOffset = 0
 
     fun setFrame(f: Int) {
         playheadFrame = f.coerceAtLeast(0)
@@ -69,11 +76,108 @@ class TimelineView(ctx: Context) : View(ctx) {
     }
 
     fun addClip(name: String, durFrames: Int) {
-        var end = 0
-        for (c in clips) if (c.track == 0 && c.startFrame + c.durFrames > end) end = c.startFrame + c.durFrames
-        clips.add(Clip(0, end, durFrames, name))
-        clips.add(Clip(1, end, durFrames, name))
+        addClipAt(name, 0, durFrames, 0)
+    }
+
+    fun addClipAt(name: String, start: Int, durFrames: Int, srcStart: Int) {
+        clips.add(Clip(0, start, durFrames, name, srcStart))
+        clips.add(Clip(1, start, durFrames, name, srcStart))
         invalidate()
+    }
+
+    fun splitAt(frame: Int): Boolean {
+        val targets = clips.filter { frame > it.startFrame && frame < it.startFrame + it.durFrames }
+        if (targets.isEmpty()) return false
+        for (c in targets) {
+            val leftDur = frame - c.startFrame
+            val rightDur = c.durFrames - leftDur
+            val right = Clip(c.track, frame, rightDur, c.name, c.srcStart + leftDur)
+            c.durFrames = leftDur
+            clips.add(right)
+        }
+        selectedStart = frame
+        invalidate()
+        onChanged?.invoke()
+        return true
+    }
+
+    fun deleteSelected(): Boolean {
+        if (selectedStart < 0) return false
+        val exists = clips.any { it.track == 0 && it.startFrame == selectedStart }
+        if (!exists) return false
+        clips.removeAll { it.startFrame == selectedStart }
+        selectedStart = -1
+        invalidate()
+        onChanged?.invoke()
+        return true
+    }
+
+    fun snapPlayhead(f: Int): Int {
+        if (!snapEnabled) return f
+        var best = f
+        var bestDist = snapFrames + 1
+        val points = mutableListOf(0)
+        for (c in clips) {
+            if (c.track == 0) {
+                points.add(c.startFrame)
+                points.add(c.startFrame + c.durFrames)
+            }
+        }
+        for (pt in points) {
+            val d = Math.abs(pt - f)
+            if (d < bestDist) {
+                bestDist = d
+                best = pt
+            }
+        }
+        return if (bestDist <= snapFrames) best else f
+    }
+
+    fun moveSelectedTo(newStart: Int) {
+        if (selectedStart < 0) return
+        val moving = clips.filter { it.startFrame == selectedStart }
+        if (moving.isEmpty()) return
+        val dur = moving[0].durFrames
+        var target = newStart.coerceAtLeast(0)
+        if (snapEnabled) {
+            val points = mutableListOf(0, playheadFrame)
+            for (c in clips) {
+                if (c.track == 0 && c.startFrame != selectedStart) {
+                    points.add(c.startFrame)
+                    points.add(c.startFrame + c.durFrames)
+                }
+            }
+            var best = target
+            var bestDist = snapFrames + 1
+            for (pt in points) {
+                val d1 = Math.abs(pt - target)
+                if (d1 < bestDist) {
+                    bestDist = d1
+                    best = pt
+                }
+                val endTarget = pt - dur
+                val d2 = Math.abs(endTarget - target)
+                if (d2 < bestDist && endTarget >= 0) {
+                    bestDist = d2
+                    best = endTarget
+                }
+            }
+            if (bestDist <= snapFrames) target = best
+        }
+        for (c in clips) {
+            if (c.track == 0 && c.startFrame != selectedStart) {
+                if (target < c.startFrame + c.durFrames && target + dur > c.startFrame) return
+            }
+        }
+        for (c in moving) c.startFrame = target
+        selectedStart = target
+        invalidate()
+    }
+
+    fun clipsToString(): String {
+        return clips.filter { it.track == 0 }
+            .sortedBy { it.startFrame }
+            .joinToString(",") { it.startFrame.toString() + ":" + it.durFrames.toString() + ":" + it.srcStart.toString() }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -114,8 +218,17 @@ class TimelineView(ctx: Context) : View(ctx) {
             val top = rulerH + 6f + c.track * (trackH + 6f)
             val x1 = leftPad + c.startFrame * pxPerFrame
             val x2 = leftPad + (c.startFrame + c.durFrames) * pxPerFrame
+            p.style = Paint.Style.FILL
             p.color = if (c.track == 0) Color.rgb(140, 190, 230) else Color.rgb(160, 220, 160)
             canvas.drawRect(x1 + 2f, top + 3f, x2 - 2f, top + trackH - 3f, p)
+            if (c.startFrame == selectedStart) {
+                p.style = Paint.Style.STROKE
+                p.color = Color.YELLOW
+                p.strokeWidth = 5f
+                canvas.drawRect(x1 + 3f, top + 4f, x2 - 3f, top + trackH - 4f, p)
+                p.style = Paint.Style.FILL
+                p.strokeWidth = 1f
+            }
             p.color = Color.BLACK
             p.textSize = 24f
             canvas.drawText(c.name, x1 + 14f, top + 24f, p)
@@ -136,9 +249,43 @@ class TimelineView(ctx: Context) : View(ctx) {
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.action == MotionEvent.ACTION_DOWN || e.action == MotionEvent.ACTION_MOVE) {
-            setFrame(Math.round((e.x - leftPad) / pxPerFrame))
+        val f = Math.round((e.x - leftPad) / pxPerFrame)
+        if (e.action == MotionEvent.ACTION_DOWN) {
+            if (e.y > rulerH) {
+                val hit = clips.firstOrNull { f >= it.startFrame && f < it.startFrame + it.durFrames }
+                if (hit != null) {
+                    selectedStart = hit.startFrame
+                    dragOffset = f - hit.startFrame
+                    dragging = true
+                    scrubbing = false
+                    invalidate()
+                    return true
+                } else {
+                    selectedStart = -1
+                    invalidate()
+                }
+            }
+            scrubbing = true
+            dragging = false
+            setFrame(snapPlayhead(f))
             onScrub?.invoke(playheadFrame)
+            return true
+        }
+        if (e.action == MotionEvent.ACTION_MOVE) {
+            if (dragging) {
+                moveSelectedTo(f - dragOffset)
+                return true
+            }
+            if (scrubbing) {
+                setFrame(snapPlayhead(f))
+                onScrub?.invoke(playheadFrame)
+                return true
+            }
+        }
+        if (e.action == MotionEvent.ACTION_UP) {
+            if (dragging) onChanged?.invoke()
+            scrubbing = false
+            dragging = false
             return true
         }
         return super.onTouchEvent(e)
@@ -159,6 +306,7 @@ class MainActivity : Activity() {
     var savedName = ""
     var savedFrames = 0
     var savedPlayhead = 0
+    var savedClips = ""
     val handler = Handler(Looper.getMainLooper())
     lateinit var timeline: TimelineView
     lateinit var info: TextView
@@ -175,12 +323,14 @@ class MainActivity : Activity() {
     }
 
     fun saveState() {
+        if (!::timeline.isInitialized) return
         val prefs = getSharedPreferences("project", MODE_PRIVATE)
         prefs.edit()
             .putString("uri", savedUri)
             .putString("name", savedName)
             .putInt("frames", savedFrames)
             .putInt("playhead", timeline.playheadFrame)
+            .putString("clips", timeline.clipsToString())
             .apply()
     }
 
@@ -218,6 +368,7 @@ class MainActivity : Activity() {
         savedName = prefs.getString("name", "") ?: ""
         savedFrames = prefs.getInt("frames", 0)
         savedPlayhead = prefs.getInt("playhead", 0)
+        savedClips = prefs.getString("clips", "") ?: ""
 
         if (!mpvStarted) {
             MPVLib.create(applicationContext)
@@ -269,6 +420,38 @@ class MainActivity : Activity() {
         topBar.addView(playBtn, LinearLayout.LayoutParams(210, -2))
         root.addView(topBar)
 
+        timeline = TimelineView(this)
+
+        val toolBar = LinearLayout(this)
+        val splitBtn = Button(this)
+        splitBtn.text = "Split"
+        splitBtn.setOnClickListener {
+            if (timeline.splitAt(timeline.playheadFrame)) {
+                info.text = "Split ho gaya " + timecode(timeline.playheadFrame) + " par"
+            } else {
+                info.text = "Playhead clip ke beech me rakho, phir Split dabao"
+            }
+        }
+        toolBar.addView(splitBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        val deleteBtn = Button(this)
+        deleteBtn.text = "Delete"
+        deleteBtn.setOnClickListener {
+            if (timeline.deleteSelected()) {
+                info.text = "Clip delete ho gaya, gap reh gaya"
+            } else {
+                info.text = "Pehle clip par tap karke select karo"
+            }
+        }
+        toolBar.addView(deleteBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        val snapBtn = Button(this)
+        snapBtn.text = "Snap: ON"
+        snapBtn.setOnClickListener {
+            timeline.snapEnabled = !timeline.snapEnabled
+            snapBtn.text = if (timeline.snapEnabled) "Snap: ON" else "Snap: OFF"
+        }
+        toolBar.addView(snapBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(toolBar)
+
         info = TextView(this)
         info.setTextColor(Color.LTGRAY)
         info.textSize = 13f
@@ -289,13 +472,21 @@ class MainActivity : Activity() {
         previewBox.addView(preview, pParams)
         root.addView(previewBox, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        timeline = TimelineView(this)
         timeline.onFrameChanged = { f -> tc.text = timecode(f) }
         timeline.onScrub = { f ->
             if (loaded) MPVLib.command(arrayOf("seek", (f.toDouble() / FPS).toString(), "absolute+exact"))
         }
+        timeline.onChanged = { saveState() }
         if (savedUri != null && savedFrames > 0) {
-            timeline.addClip(savedName, savedFrames)
+            if (savedClips.isNotEmpty()) {
+                for (part in savedClips.split(",")) {
+                    val nums = part.split(":")
+                    if (nums.size == 3) {
+                        timeline.addClipAt(savedName, nums[0].toInt(), nums[1].toInt(), nums[2].toInt())
+                    }
+                }
+            }
+            if (timeline.clips.isEmpty()) timeline.addClip(savedName, savedFrames)
             timeline.setFrame(savedPlayhead)
         }
         val tlHeight = (155 * resources.displayMetrics.density).toInt()
@@ -336,7 +527,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
-        if (::timeline.isInitialized) saveState()
+        saveState()
         if (playing) {
             playing = false
             playBtn.text = "Play"
@@ -376,6 +567,7 @@ class MainActivity : Activity() {
         baseInfo = name + "  |  " + mb + " MB  |  " + timecode(frames)
         info.text = baseInfo
         timeline.clips.clear()
+        timeline.selectedStart = -1
         timeline.addClip(name, frames)
         timeline.setFrame(0)
         savedUri = uri.toString()
