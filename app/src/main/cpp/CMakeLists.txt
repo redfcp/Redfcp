@@ -21,4 +21,5 @@ set_target_properties(avutil PROPERTIES IMPORTED_LOCATION ${FFMPEG_DIR}/lib/liba
 
 add_library(engine SHARED engine.cpp)
 find_library(log-lib log)
+target_link_options(engine PRIVATE -Wl,-Bsymbolic)
 target_link_libraries(engine avformat avcodec swscale swresample avutil ${log-lib} z m dl)
