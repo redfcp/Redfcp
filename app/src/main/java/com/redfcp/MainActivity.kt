@@ -9,7 +9,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,9 +19,6 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
-import android.view.WindowInsets
-import android.view.WindowInsetsController
-import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -75,9 +71,7 @@ class TimelineView(ctx: Context) : View(ctx) {
     var lastX = 0f
     var pinchDist = 0f
     var pinchPx = 4f
-    var pinchScroll = 0f
     var pinchCenterFrame = 0f
-    var pinchCenterX = 0f
 
     fun xOf(frame: Float): Float = leftPad + (frame - scrollFrame) * pxPerFrame
     fun frameOf(x: Float): Float = scrollFrame + (x - leftPad) / pxPerFrame
@@ -305,8 +299,6 @@ class TimelineView(ctx: Context) : View(ctx) {
                 mode = 4
                 pinchDist = dist
                 pinchPx = pxPerFrame
-                pinchScroll = scrollFrame
-                pinchCenterX = centerX
                 pinchCenterFrame = frameOf(centerX)
             } else if (e.actionMasked == MotionEvent.ACTION_MOVE && mode == 4 && pinchDist > 0) {
                 pxPerFrame = (pinchPx * dist / pinchDist).coerceIn(0.5f, 24f)
@@ -394,7 +386,7 @@ class MainActivity : Activity() {
     lateinit var blackOverlay: View
 
     fun showFrame(frame: Int) {
-        if (!loaded) return
+        if (!loaded || !::blackOverlay.isInitialized) return
         val clip = timeline.clipAt(frame)
         if (clip == null) {
             blackOverlay.visibility = View.VISIBLE
@@ -464,7 +456,7 @@ class MainActivity : Activity() {
 
     fun stopPlaying() {
         playing = false
-        playBtn.text = "Play"
+        if (::playBtn.isInitialized) playBtn.text = "Play"
         MPVLib.setPropertyBoolean("pause", true)
         saveState()
     }
@@ -507,12 +499,7 @@ class MainActivity : Activity() {
     }
 
     fun hideSystemBars() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-            val controller = window.insetsController
-            controller?.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-            controller?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        } else {
+        try {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
                 or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
@@ -520,11 +507,7 @@ class MainActivity : Activity() {
                 or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 or View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
-        }
-        if (Build.VERSION.SDK_INT >= 28) {
-            val lp = window.attributes
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            window.attributes = lp
+        } catch (e: Exception) {
         }
     }
 
@@ -535,7 +518,6 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        hideSystemBars()
 
         val prefs = getSharedPreferences("project", MODE_PRIVATE)
         savedUri = prefs.getString("uri", null)
