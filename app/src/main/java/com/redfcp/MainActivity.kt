@@ -9,15 +9,20 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -56,23 +61,51 @@ class TimelineView(ctx: Context) : View(ctx) {
     var playheadFrame = 0
     var selectedStart = -1
     var snapEnabled = true
+    var pxPerFrame = 4f
+    var scrollFrame = 0f
     var onFrameChanged: ((Int) -> Unit)? = null
     var onScrub: ((Int) -> Unit)? = null
     var onChanged: (() -> Unit)? = null
-    val pxPerFrame = 4f
     val leftPad = 100f
     val rulerH = 50f
     val trackH = 48f
-    val snapFrames = 8
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    var scrubbing = false
-    var dragging = false
+    var mode = 0
     var dragOffset = 0
+    var lastX = 0f
+    var pinchDist = 0f
+    var pinchPx = 4f
+    var pinchScroll = 0f
+    var pinchCenterFrame = 0f
+    var pinchCenterX = 0f
+
+    fun xOf(frame: Float): Float = leftPad + (frame - scrollFrame) * pxPerFrame
+    fun frameOf(x: Float): Float = scrollFrame + (x - leftPad) / pxPerFrame
 
     fun setFrame(f: Int) {
         playheadFrame = f.coerceAtLeast(0)
         onFrameChanged?.invoke(playheadFrame)
         invalidate()
+    }
+
+    fun followPlayhead() {
+        val rightFrame = frameOf(width.toFloat())
+        if (playheadFrame > rightFrame - FPS) {
+            scrollFrame = playheadFrame - (width - leftPad) / pxPerFrame * 0.2f
+            if (scrollFrame < 0) scrollFrame = 0f
+        }
+        if (playheadFrame < scrollFrame) scrollFrame = playheadFrame.toFloat()
+        invalidate()
+    }
+
+    fun clipAt(frame: Int): Clip? {
+        return clips.firstOrNull { it.track == 0 && frame >= it.startFrame && frame < it.startFrame + it.durFrames }
+    }
+
+    fun endFrame(): Int {
+        var end = 0
+        for (c in clips) if (c.track == 0 && c.startFrame + c.durFrames > end) end = c.startFrame + c.durFrames
+        return end
     }
 
     fun addClip(name: String, durFrames: Int) {
@@ -114,6 +147,7 @@ class TimelineView(ctx: Context) : View(ctx) {
 
     fun snapPlayhead(f: Int): Int {
         if (!snapEnabled) return f
+        val snapFrames = (24f / pxPerFrame).toInt().coerceIn(2, 12)
         var best = f
         var bestDist = snapFrames + 1
         val points = mutableListOf(0)
@@ -140,6 +174,7 @@ class TimelineView(ctx: Context) : View(ctx) {
         val dur = moving[0].durFrames
         var target = newStart.coerceAtLeast(0)
         if (snapEnabled) {
+            val snapFrames = (24f / pxPerFrame).toInt().coerceIn(2, 12)
             val points = mutableListOf(0, playheadFrame)
             for (c in clips) {
                 if (c.track == 0 && c.startFrame != selectedStart) {
@@ -185,23 +220,29 @@ class TimelineView(ctx: Context) : View(ctx) {
         canvas.drawColor(Color.rgb(40, 40, 40))
         p.color = Color.rgb(60, 60, 60)
         canvas.drawRect(0f, 0f, width.toFloat(), rulerH, p)
-        var frame = 0
-        while (leftPad + frame * pxPerFrame < width) {
-            val x = leftPad + frame * pxPerFrame
+        val startF = Math.max(0, Math.floor(scrollFrame.toDouble()).toInt())
+        val endF = Math.ceil(frameOf(width.toFloat()).toDouble()).toInt()
+        val labelEvery = when {
+            pxPerFrame >= 8f -> 1
+            pxPerFrame >= 3f -> 2
+            pxPerFrame >= 1.5f -> 5
+            else -> 10
+        }
+        for (frame in startF..endF) {
+            val x = xOf(frame.toFloat())
             if (frame % FPS == 0) {
                 p.color = Color.LTGRAY
                 p.strokeWidth = 2f
                 canvas.drawLine(x, rulerH - 22f, x, rulerH, p)
-                if ((frame / FPS) % 2 == 0) {
+                if ((frame / FPS) % labelEvery == 0) {
                     p.textSize = 22f
                     canvas.drawText(timecode(frame), x + 6f, 26f, p)
                 }
-            } else if (frame % 6 == 0) {
+            } else if (frame % 6 == 0 && pxPerFrame >= 2f) {
                 p.color = Color.GRAY
                 p.strokeWidth = 1f
                 canvas.drawLine(x, rulerH - 12f, x, rulerH, p)
             }
-            frame++
         }
         val names = arrayOf("V1", "A1", "A2")
         for (t in 0..2) {
@@ -216,8 +257,9 @@ class TimelineView(ctx: Context) : View(ctx) {
         }
         for (c in clips) {
             val top = rulerH + 6f + c.track * (trackH + 6f)
-            val x1 = leftPad + c.startFrame * pxPerFrame
-            val x2 = leftPad + (c.startFrame + c.durFrames) * pxPerFrame
+            val x1 = xOf(c.startFrame.toFloat())
+            val x2 = xOf((c.startFrame + c.durFrames).toFloat())
+            if (x2 < leftPad || x1 > width) continue
             p.style = Paint.Style.FILL
             p.color = if (c.track == 0) Color.rgb(140, 190, 230) else Color.rgb(160, 220, 160)
             canvas.drawRect(x1 + 2f, top + 3f, x2 - 2f, top + trackH - 3f, p)
@@ -229,13 +271,18 @@ class TimelineView(ctx: Context) : View(ctx) {
                 p.style = Paint.Style.FILL
                 p.strokeWidth = 1f
             }
-            p.color = Color.BLACK
-            p.textSize = 24f
-            canvas.drawText(c.name, x1 + 14f, top + 24f, p)
-            p.textSize = 21f
-            canvas.drawText(timecode(c.durFrames), x1 + 14f, top + 46f, p)
+            if (x2 - x1 > 50f) {
+                canvas.save()
+                canvas.clipRect(x1 + 4f, top + 3f, x2 - 4f, top + trackH - 3f)
+                p.color = Color.BLACK
+                p.textSize = 24f
+                canvas.drawText(c.name, x1 + 14f, top + 24f, p)
+                p.textSize = 21f
+                canvas.drawText(timecode(c.durFrames), x1 + 14f, top + 46f, p)
+                canvas.restore()
+            }
         }
-        val px = leftPad + playheadFrame * pxPerFrame
+        val px = xOf(playheadFrame.toFloat())
         p.color = Color.RED
         p.strokeWidth = 4f
         canvas.drawLine(px, 0f, px, height.toFloat(), p)
@@ -249,15 +296,40 @@ class TimelineView(ctx: Context) : View(ctx) {
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        val f = Math.round((e.x - leftPad) / pxPerFrame)
+        if (e.pointerCount >= 2) {
+            val dx = e.getX(0) - e.getX(1)
+            val dy = e.getY(0) - e.getY(1)
+            val dist = Math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
+            val centerX = (e.getX(0) + e.getX(1)) / 2f
+            if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                mode = 4
+                pinchDist = dist
+                pinchPx = pxPerFrame
+                pinchScroll = scrollFrame
+                pinchCenterX = centerX
+                pinchCenterFrame = frameOf(centerX)
+            } else if (e.actionMasked == MotionEvent.ACTION_MOVE && mode == 4 && pinchDist > 0) {
+                pxPerFrame = (pinchPx * dist / pinchDist).coerceIn(0.5f, 24f)
+                scrollFrame = pinchCenterFrame - (centerX - leftPad) / pxPerFrame
+                if (scrollFrame < 0) scrollFrame = 0f
+                invalidate()
+            }
+            return true
+        }
+        val f = Math.round(frameOf(e.x))
         if (e.action == MotionEvent.ACTION_DOWN) {
+            lastX = e.x
+            val a2Top = rulerH + 6f + 2 * (trackH + 6f)
+            if (e.y >= a2Top) {
+                mode = 3
+                return true
+            }
             if (e.y > rulerH) {
                 val hit = clips.firstOrNull { f >= it.startFrame && f < it.startFrame + it.durFrames }
                 if (hit != null) {
                     selectedStart = hit.startFrame
                     dragOffset = f - hit.startFrame
-                    dragging = true
-                    scrubbing = false
+                    mode = 2
                     invalidate()
                     return true
                 } else {
@@ -265,27 +337,32 @@ class TimelineView(ctx: Context) : View(ctx) {
                     invalidate()
                 }
             }
-            scrubbing = true
-            dragging = false
+            mode = 1
             setFrame(snapPlayhead(f))
             onScrub?.invoke(playheadFrame)
             return true
         }
         if (e.action == MotionEvent.ACTION_MOVE) {
-            if (dragging) {
+            if (mode == 2) {
                 moveSelectedTo(f - dragOffset)
                 return true
             }
-            if (scrubbing) {
+            if (mode == 1) {
                 setFrame(snapPlayhead(f))
                 onScrub?.invoke(playheadFrame)
                 return true
             }
+            if (mode == 3) {
+                scrollFrame -= (e.x - lastX) / pxPerFrame
+                if (scrollFrame < 0) scrollFrame = 0f
+                lastX = e.x
+                invalidate()
+                return true
+            }
         }
-        if (e.action == MotionEvent.ACTION_UP) {
-            if (dragging) onChanged?.invoke()
-            scrubbing = false
-            dragging = false
+        if (e.action == MotionEvent.ACTION_UP || e.action == MotionEvent.ACTION_CANCEL) {
+            if (mode == 2) onChanged?.invoke()
+            mode = 0
             return true
         }
         return super.onTouchEvent(e)
@@ -307,19 +384,89 @@ class MainActivity : Activity() {
     var savedFrames = 0
     var savedPlayhead = 0
     var savedClips = ""
+    var playStartClock = 0L
+    var playStartFrame = 0
+    var activeClipStart = -999
     val handler = Handler(Looper.getMainLooper())
     lateinit var timeline: TimelineView
     lateinit var info: TextView
     lateinit var playBtn: Button
+    lateinit var blackOverlay: View
+
+    fun showFrame(frame: Int) {
+        if (!loaded) return
+        val clip = timeline.clipAt(frame)
+        if (clip == null) {
+            blackOverlay.visibility = View.VISIBLE
+            MPVLib.setPropertyBoolean("pause", true)
+            activeClipStart = -999
+        } else {
+            blackOverlay.visibility = View.GONE
+            val srcFrame = clip.srcStart + (frame - clip.startFrame)
+            MPVLib.command(arrayOf("seek", (srcFrame.toDouble() / FPS).toString(), "absolute+exact"))
+            if (!playing) MPVLib.setPropertyBoolean("pause", true)
+            activeClipStart = clip.startFrame
+        }
+    }
 
     val tick = object : Runnable {
         override fun run() {
-            if (playing) {
-                val pos = MPVLib.getPropertyDouble("time-pos") ?: 0.0
-                timeline.setFrame((pos * FPS).toInt())
-                handler.postDelayed(this, 1000L / FPS)
+            if (!playing) return
+            val elapsed = SystemClock.elapsedRealtime() - playStartClock
+            val frame = playStartFrame + (elapsed * FPS / 1000).toInt()
+            if (frame >= timeline.endFrame()) {
+                stopPlaying()
+                timeline.setFrame(timeline.endFrame())
+                showFrame(timeline.playheadFrame)
+                return
             }
+            timeline.setFrame(frame)
+            timeline.followPlayhead()
+            val clip = timeline.clipAt(frame)
+            if (clip == null) {
+                if (activeClipStart != -999) {
+                    blackOverlay.visibility = View.VISIBLE
+                    MPVLib.setPropertyBoolean("pause", true)
+                    activeClipStart = -999
+                }
+            } else if (clip.startFrame != activeClipStart) {
+                blackOverlay.visibility = View.GONE
+                val srcFrame = clip.srcStart + (frame - clip.startFrame)
+                MPVLib.command(arrayOf("seek", (srcFrame.toDouble() / FPS).toString(), "absolute+exact"))
+                MPVLib.setPropertyBoolean("pause", false)
+                activeClipStart = clip.startFrame
+            }
+            handler.postDelayed(this, 40)
         }
+    }
+
+    fun startPlaying() {
+        if (!loaded) return
+        if (timeline.playheadFrame >= timeline.endFrame()) timeline.setFrame(0)
+        playing = true
+        playBtn.text = "Pause"
+        playStartClock = SystemClock.elapsedRealtime()
+        playStartFrame = timeline.playheadFrame
+        activeClipStart = -999
+        val clip = timeline.clipAt(playStartFrame)
+        if (clip != null) {
+            blackOverlay.visibility = View.GONE
+            val srcFrame = clip.srcStart + (playStartFrame - clip.startFrame)
+            MPVLib.command(arrayOf("seek", (srcFrame.toDouble() / FPS).toString(), "absolute+exact"))
+            MPVLib.setPropertyBoolean("pause", false)
+            activeClipStart = clip.startFrame
+        } else {
+            blackOverlay.visibility = View.VISIBLE
+            MPVLib.setPropertyBoolean("pause", true)
+        }
+        handler.post(tick)
+    }
+
+    fun stopPlaying() {
+        playing = false
+        playBtn.text = "Play"
+        MPVLib.setPropertyBoolean("pause", true)
+        saveState()
     }
 
     fun saveState() {
@@ -351,8 +498,7 @@ class MainActivity : Activity() {
                 val w = MPVLib.getPropertyInt("width") ?: 0
                 val h = MPVLib.getPropertyInt("height") ?: 0
                 info.text = baseInfo + "  |  " + codec + " " + w + "x" + h
-                val sec = savedPlayhead.toDouble() / FPS
-                MPVLib.command(arrayOf("seek", sec.toString(), "absolute+exact"))
+                showFrame(timeline.playheadFrame)
             }, 1500)
         } catch (e: Exception) {
             info.text = "File nahi mili, + dabakar dobara chuno"
@@ -360,8 +506,36 @@ class MainActivity : Activity() {
         }
     }
 
+    fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            val controller = window.insetsController
+            controller?.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            controller?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        hideSystemBars()
 
         val prefs = getSharedPreferences("project", MODE_PRIVATE)
         savedUri = prefs.getString("uri", null)
@@ -412,10 +586,7 @@ class MainActivity : Activity() {
         playBtn = Button(this)
         playBtn.text = "Play"
         playBtn.setOnClickListener {
-            playing = !playing
-            playBtn.text = if (playing) "Pause" else "Play"
-            MPVLib.setPropertyBoolean("pause", !playing)
-            if (playing) handler.post(tick) else saveState()
+            if (playing) stopPlaying() else startPlaying()
         }
         topBar.addView(playBtn, LinearLayout.LayoutParams(210, -2))
         root.addView(topBar)
@@ -438,6 +609,7 @@ class MainActivity : Activity() {
         deleteBtn.setOnClickListener {
             if (timeline.deleteSelected()) {
                 info.text = "Clip delete ho gaya, gap reh gaya"
+                showFrame(timeline.playheadFrame)
             } else {
                 info.text = "Pehle clip par tap karke select karo"
             }
@@ -470,13 +642,21 @@ class MainActivity : Activity() {
         val pParams = FrameLayout.LayoutParams(-2, -2)
         pParams.gravity = Gravity.CENTER
         previewBox.addView(preview, pParams)
+        blackOverlay = View(this)
+        blackOverlay.setBackgroundColor(Color.BLACK)
+        blackOverlay.visibility = View.GONE
+        previewBox.addView(blackOverlay, FrameLayout.LayoutParams(-1, -1))
         root.addView(previewBox, LinearLayout.LayoutParams(-1, 0, 1f))
 
         timeline.onFrameChanged = { f -> tc.text = timecode(f) }
         timeline.onScrub = { f ->
-            if (loaded) MPVLib.command(arrayOf("seek", (f.toDouble() / FPS).toString(), "absolute+exact"))
+            if (playing) stopPlaying()
+            showFrame(f)
         }
-        timeline.onChanged = { saveState() }
+        timeline.onChanged = {
+            saveState()
+            if (!playing) showFrame(timeline.playheadFrame)
+        }
         if (savedUri != null && savedFrames > 0) {
             if (savedClips.isNotEmpty()) {
                 for (part in savedClips.split(",")) {
@@ -492,6 +672,7 @@ class MainActivity : Activity() {
         val tlHeight = (155 * resources.displayMetrics.density).toInt()
         root.addView(timeline, LinearLayout.LayoutParams(-1, tlHeight))
         setContentView(root)
+        hideSystemBars()
 
         preview.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
@@ -500,10 +681,7 @@ class MainActivity : Activity() {
                 MPVLib.setOptionString("force-window", "yes")
                 surfaceReady = true
                 if (loaded) {
-                    handler.postDelayed({
-                        val sec = timeline.playheadFrame.toDouble() / FPS
-                        MPVLib.command(arrayOf("seek", sec.toString(), "absolute+exact"))
-                    }, 400)
+                    handler.postDelayed({ showFrame(timeline.playheadFrame) }, 400)
                 }
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
@@ -528,15 +706,12 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         saveState()
-        if (playing) {
-            playing = false
-            playBtn.text = "Play"
-            MPVLib.setPropertyBoolean("pause", true)
-        }
+        if (playing) stopPlaying()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        hideSystemBars()
         if (requestCode != 1 || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
         try {
@@ -568,6 +743,7 @@ class MainActivity : Activity() {
         info.text = baseInfo
         timeline.clips.clear()
         timeline.selectedStart = -1
+        timeline.scrollFrame = 0f
         timeline.addClip(name, frames)
         timeline.setFrame(0)
         savedUri = uri.toString()
