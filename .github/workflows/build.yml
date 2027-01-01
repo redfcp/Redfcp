@@ -25,7 +25,48 @@ jobs:
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;26.1.10909125" "cmake;3.22.1"
 
+      - name: FFmpeg pakao
+        run: |
+          set -e
+          curl -L -o ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz
+          tar xf ffmpeg.tar.xz
+          cd ffmpeg-7.0.2
+          NDK=$ANDROID_HOME/ndk/26.1.10909125
+          TOOLCHAIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64
+          ./configure \
+            --prefix=$GITHUB_WORKSPACE/ffmpeg-install \
+            --target-os=android \
+            --arch=aarch64 \
+            --cpu=armv8-a \
+            --enable-cross-compile \
+            --cc=$TOOLCHAIN/bin/aarch64-linux-android26-clang \
+            --cxx=$TOOLCHAIN/bin/aarch64-linux-android26-clang++ \
+            --ar=$TOOLCHAIN/bin/llvm-ar \
+            --ranlib=$TOOLCHAIN/bin/llvm-ranlib \
+            --strip=$TOOLCHAIN/bin/llvm-strip \
+            --sysroot=$TOOLCHAIN/sysroot \
+            --extra-cflags="-fPIC -O3" \
+            --disable-shared \
+            --enable-static \
+            --disable-programs \
+            --disable-doc \
+            --disable-avdevice \
+            --disable-network \
+            --disable-debug \
+            --disable-everything \
+            --enable-decoder=prores,h264,hevc,aac,mp3,pcm_s16le,pcm_s24le,pcm_f32le,pcm_s32le \
+            --enable-parser=h264,hevc,aac,mpegaudio \
+            --enable-demuxer=mov,mp3,wav \
+            --enable-protocol=file,fd \
+            --enable-swscale \
+            --enable-swresample
+          make -j$(nproc)
+          make install
+          ls $GITHUB_WORKSPACE/ffmpeg-install/lib
+
       - name: App pakao
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}/ffmpeg-install
         run: gradle assembleDebug
 
       - name: APK upar rakho
