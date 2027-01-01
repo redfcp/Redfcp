@@ -152,11 +152,12 @@ class MainActivity : Activity() {
     lateinit var timeline: TimelineView
     lateinit var info: TextView
     lateinit var playBtn: Button
+    lateinit var mpv: MPVLib
 
     val tick = object : Runnable {
         override fun run() {
             if (playing) {
-                val pos = MPVLib.getPropertyDouble("time-pos") ?: 0.0
+                val pos = mpv.getPropertyDouble("time-pos") ?: 0.0
                 timeline.setFrame((pos * FPS).toInt())
                 handler.postDelayed(this, 1000L / FPS)
             }
@@ -191,7 +192,7 @@ class MainActivity : Activity() {
         playBtn.setOnClickListener {
             playing = !playing
             playBtn.text = if (playing) "Pause" else "Play"
-            MPVLib.setPropertyBoolean("pause", !playing)
+            mpv.setPropertyBoolean("pause", !playing)
             if (playing) handler.post(tick)
         }
         topBar.addView(playBtn, LinearLayout.LayoutParams(210, -2))
@@ -212,36 +213,36 @@ class MainActivity : Activity() {
         timeline = TimelineView(this)
         timeline.onFrameChanged = { f -> tc.text = timecode(f) }
         timeline.onScrub = { f ->
-            if (loaded) MPVLib.command(arrayOf("seek", (f.toDouble() / FPS).toString(), "absolute+exact"))
+            if (loaded) mpv.command(arrayOf("seek", (f.toDouble() / FPS).toString(), "absolute+exact"))
         }
         val tlHeight = (155 * resources.displayMetrics.density).toInt()
         root.addView(timeline, LinearLayout.LayoutParams(-1, tlHeight))
         setContentView(root)
 
-        MPVLib.create(this)
-        MPVLib.setOptionString("gpu-context", "android")
-        MPVLib.setOptionString("vo", "gpu")
-        MPVLib.setOptionString("hwdec", "no")
-        MPVLib.setOptionString("idle", "yes")
-        MPVLib.setOptionString("keep-open", "yes")
-        MPVLib.init()
+        mpv = MPVLib.create(this) ?: return
+        mpv.setOptionString("gpu-context", "android")
+        mpv.setOptionString("vo", "gpu")
+        mpv.setOptionString("hwdec", "no")
+        mpv.setOptionString("idle", "yes")
+        mpv.setOptionString("keep-open", "yes")
+        mpv.init()
         preview.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
-                MPVLib.attachSurface(holder.surface)
-                MPVLib.setOptionString("force-window", "yes")
+                mpv.attachSurface(holder.surface)
+                mpv.setOptionString("force-window", "yes")
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
-                MPVLib.setPropertyString("android-surface-size", w.toString() + "x" + h.toString())
+                mpv.setPropertyString("android-surface-size", w.toString() + "x" + h.toString())
             }
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                MPVLib.setOptionString("vo", "null")
-                MPVLib.detachSurface()
+                mpv.setOptionString("vo", "null")
+                mpv.detachSurface()
             }
         })
     }
 
     override fun onDestroy() {
-        MPVLib.destroy()
+        mpv.destroy()
         super.onDestroy()
     }
 
@@ -276,15 +277,15 @@ class MainActivity : Activity() {
         try {
             val pfd = contentResolver.openFileDescriptor(uri, "r")
             val fd = pfd!!.detachFd()
-            MPVLib.command(arrayOf("loadfile", "fd://" + fd.toString()))
-            MPVLib.setPropertyBoolean("pause", true)
+            mpv.command(arrayOf("loadfile", "fd://" + fd.toString()))
+            mpv.setPropertyBoolean("pause", true)
             loaded = true
             playing = false
             playBtn.text = "Play"
             handler.postDelayed({
-                val codec = MPVLib.getPropertyString("video-codec") ?: "?"
-                val w = MPVLib.getPropertyInt("width") ?: 0
-                val h = MPVLib.getPropertyInt("height") ?: 0
+                val codec = mpv.getPropertyString("video-codec") ?: "?"
+                val w = mpv.getPropertyInt("width") ?: 0
+                val h = mpv.getPropertyInt("height") ?: 0
                 info.text = baseInfo + "  |  " + codec + " " + w + "x" + h
             }, 1500)
         } catch (e: Exception) {
