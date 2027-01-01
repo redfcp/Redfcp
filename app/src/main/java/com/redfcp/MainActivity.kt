@@ -467,6 +467,7 @@ class MainActivity : Activity() {
         if (timeline.playheadFrame >= timeline.endFrame()) timeline.setFrame(0)
         playing = true
         playBtn.text = "Pause"
+        frameView.visibility = View.GONE
         playStartClock = SystemClock.elapsedRealtime()
         playStartFrame = timeline.playheadFrame
         activeClipStart = -999
@@ -660,7 +661,7 @@ class MainActivity : Activity() {
         blackOverlay.visibility = View.GONE
         previewBox.addView(blackOverlay, FrameLayout.LayoutParams(-1, -1))
         frameView = ImageView(this)
-        frameView.scaleType = ImageView.ScaleType.FIT_CENTER
+        frameView.scaleType = ImageView.ScaleType.CENTER_CROP
         frameView.visibility = View.GONE
         previewBox.addView(frameView, FrameLayout.LayoutParams(-1, -1))
         root.addView(previewBox, LinearLayout.LayoutParams(-1, 0, 1f))
