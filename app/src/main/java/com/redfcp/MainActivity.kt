@@ -137,7 +137,7 @@ class MainActivity : Activity() {
     var pendingUri: Uri? = null
     var baseInfo = ""
     val handler = Handler(Looper.getMainLooper())
-    val player = MediaPlayer()
+    lateinit var player: MediaPlayer
     lateinit var timeline: TimelineView
     lateinit var info: TextView
     lateinit var playBtn: Button
@@ -182,6 +182,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        player = MediaPlayer()
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Color.rgb(34, 34, 34))
@@ -222,7 +223,6 @@ class MainActivity : Activity() {
         info.gravity = Gravity.CENTER
         root.addView(info)
         val preview = TextureView(this)
-        preview.setBackgroundColor(Color.BLACK)
         preview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                 surface = Surface(st)
