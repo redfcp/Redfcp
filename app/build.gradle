@@ -31,3 +31,6 @@ android {
 
 dependencies {
 }
+dependencies {
+    implementation 'io.github.midasvo:libmpv:1.5.1'
+}
