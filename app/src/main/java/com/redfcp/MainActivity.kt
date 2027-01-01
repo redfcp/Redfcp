@@ -3,6 +3,7 @@ package com.redfcp
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -21,6 +22,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.jdtech.mpv.MPVLib
@@ -387,8 +389,27 @@ class MainActivity : Activity() {
     lateinit var info: TextView
     lateinit var playBtn: Button
     lateinit var blackOverlay: View
+    lateinit var frameView: ImageView
     external fun engineVersion(): String
     external fun engineProbe(fd: Int): String
+    external fun engineFrame(fd: Int, seconds: Double): IntArray?
+
+    fun showEngineFrame(seconds: Double) {
+        val uriStr = savedUri ?: return
+        try {
+            val pfd = contentResolver.openFileDescriptor(Uri.parse(uriStr), "r")
+            val fd = pfd!!.detachFd()
+            val data = engineFrame(fd, seconds) ?: return
+            val w = data[0]
+            val h = data[1]
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bmp.setPixels(data, 2, w, 0, 0, w, h)
+            frameView.setImageBitmap(bmp)
+            frameView.visibility = View.VISIBLE
+        } catch (e: Exception) {
+            info.text = baseInfo + "  |  Frame nahi aaya"
+        }
+    }
 
     fun showFrame(frame: Int) {
         if (!loaded || !::blackOverlay.isInitialized) return
@@ -638,12 +659,23 @@ class MainActivity : Activity() {
         blackOverlay.setBackgroundColor(Color.BLACK)
         blackOverlay.visibility = View.GONE
         previewBox.addView(blackOverlay, FrameLayout.LayoutParams(-1, -1))
+        frameView = ImageView(this)
+        frameView.scaleType = ImageView.ScaleType.FIT_CENTER
+        frameView.visibility = View.GONE
+        previewBox.addView(frameView, FrameLayout.LayoutParams(-1, -1))
         root.addView(previewBox, LinearLayout.LayoutParams(-1, 0, 1f))
 
         timeline.onFrameChanged = { f -> tc.text = timecode(f) }
         timeline.onScrub = { f ->
             if (playing) stopPlaying()
             showFrame(f)
+            val clip = timeline.clipAt(f)
+            if (clip != null) {
+                val srcFrame = clip.srcStart + (f - clip.startFrame)
+                showEngineFrame(srcFrame.toDouble() / FPS)
+            } else {
+                frameView.visibility = View.GONE
+            }
         }
         timeline.onChanged = {
             saveState()
