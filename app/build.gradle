@@ -13,6 +13,10 @@ android {
         targetSdk 34
         versionCode 1
         versionName '1.0'
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
     }
 
     buildTypes {
@@ -20,24 +24,32 @@ android {
             minifyEnabled false
         }
     }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
     kotlinOptions {
         jvmTarget = '17'
+    }
+
+    packaging {
+        jniLibs {
+            pickFirsts += [
+                'lib/arm64-v8a/libavcodec.so',
+                'lib/arm64-v8a/libavformat.so',
+                'lib/arm64-v8a/libavutil.so',
+                'lib/arm64-v8a/libavfilter.so',
+                'lib/arm64-v8a/libavdevice.so',
+                'lib/arm64-v8a/libswscale.so',
+                'lib/arm64-v8a/libswresample.so'
+            ]
+        }
     }
 }
 
 dependencies {
-}
-dependencies {
     implementation 'dev.jdtech.mpv:libmpv:0.5.0'
-}
-android {
-    defaultConfig {
-        ndk {
-            abiFilters 'arm64-v8a'
-        }
-    }
+    implementation 'dev.ffmpegkit-maintained:ffmpeg-kit-full:8.1.7'
 }
