@@ -424,7 +424,11 @@ class MainActivity : Activity() {
             } else if (clip.startFrame != activeClipStart) {
                 blackOverlay.visibility = View.GONE
                 val srcFrame = clip.srcStart + (frame - clip.startFrame)
-                MPVLib.command(arrayOf("seek", (srcFrame.toDouble() / FPS).toString(), "absolute+exact"))
+                val expected = srcFrame.toDouble() / FPS
+                val pos = MPVLib.getPropertyDouble("time-pos") ?: -1.0
+                if (Math.abs(pos - expected) > 0.12) {
+                    MPVLib.command(arrayOf("seek", expected.toString(), "absolute+exact"))
+                }
                 MPVLib.setPropertyBoolean("pause", false)
                 activeClipStart = clip.startFrame
             }
