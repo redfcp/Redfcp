@@ -148,7 +148,12 @@ class TimelineView(ctx: Context) : View(ctx) {
 class MainActivity : Activity() {
     var playing = false
     var loaded = false
+    var surfaceReady = false
     var baseInfo = ""
+    var savedUri: String? = null
+    var savedName = ""
+    var savedFrames = 0
+    var savedPlayhead = 0
     val handler = Handler(Looper.getMainLooper())
     lateinit var timeline: TimelineView
     lateinit var info: TextView
@@ -164,10 +169,51 @@ class MainActivity : Activity() {
         }
     }
 
+    fun saveState() {
+        val prefs = getSharedPreferences("project", MODE_PRIVATE)
+        prefs.edit()
+            .putString("uri", savedUri)
+            .putString("name", savedName)
+            .putInt("frames", savedFrames)
+            .putInt("playhead", timeline.playheadFrame)
+            .apply()
+    }
+
+    fun loadSaved() {
+        val uriStr = savedUri ?: return
+        if (loaded || !surfaceReady) return
+        try {
+            val uri = Uri.parse(uriStr)
+            val pfd = contentResolver.openFileDescriptor(uri, "r")
+            val fd = pfd!!.detachFd()
+            MPVLib.command(arrayOf("loadfile", "fd://" + fd.toString()))
+            MPVLib.setPropertyBoolean("pause", true)
+            loaded = true
+            playing = false
+            playBtn.text = "Play"
+            handler.postDelayed({
+                val codec = MPVLib.getPropertyString("video-codec") ?: "?"
+                val w = MPVLib.getPropertyInt("width") ?: 0
+                val h = MPVLib.getPropertyInt("height") ?: 0
+                info.text = baseInfo + "  |  " + codec + " " + w + "x" + h
+                val sec = savedPlayhead.toDouble() / FPS
+                MPVLib.command(arrayOf("seek", sec.toString(), "absolute+exact"))
+            }, 1500)
+        } catch (e: Exception) {
+            info.text = "File nahi mili, + dabakar dobara chuno"
+            loaded = false
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // MPV pehle start karo, screen baad me banao
+        val prefs = getSharedPreferences("project", MODE_PRIVATE)
+        savedUri = prefs.getString("uri", null)
+        savedName = prefs.getString("name", "") ?: ""
+        savedFrames = prefs.getInt("frames", 0)
+        savedPlayhead = prefs.getInt("playhead", 0)
+
         MPVLib.create(this)
         MPVLib.setOptionString("vo", "gpu")
         MPVLib.setOptionString("gpu-context", "android")
@@ -191,12 +237,14 @@ class MainActivity : Activity() {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
             intent.type = "*/*"
             intent.addCategory(Intent.CATEGORY_OPENABLE)
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             startActivityForResult(intent, 1)
         }
         topBar.addView(addBtn, LinearLayout.LayoutParams(140, -2))
 
         val tc = TextView(this)
-        tc.text = timecode(0)
+        tc.text = timecode(savedPlayhead)
         tc.setTextColor(Color.WHITE)
         tc.textSize = 24f
         tc.gravity = Gravity.CENTER
@@ -208,16 +256,21 @@ class MainActivity : Activity() {
             playing = !playing
             playBtn.text = if (playing) "Pause" else "Play"
             MPVLib.setPropertyBoolean("pause", !playing)
-            if (playing) handler.post(tick)
+            if (playing) handler.post(tick) else saveState()
         }
         topBar.addView(playBtn, LinearLayout.LayoutParams(210, -2))
         root.addView(topBar)
 
         info = TextView(this)
-        info.text = "+ dabakar ProRes proxy chuno"
         info.setTextColor(Color.LTGRAY)
         info.textSize = 13f
         info.gravity = Gravity.CENTER
+        if (savedUri != null && savedFrames > 0) {
+            baseInfo = savedName + "  |  " + timecode(savedFrames)
+            info.text = baseInfo + "  |  load ho raha hai..."
+        } else {
+            info.text = "+ dabakar ProRes proxy chuno"
+        }
         root.addView(info)
 
         val previewBox = FrameLayout(this)
@@ -233,6 +286,10 @@ class MainActivity : Activity() {
         timeline.onScrub = { f ->
             if (loaded) MPVLib.command(arrayOf("seek", (f.toDouble() / FPS).toString(), "absolute+exact"))
         }
+        if (savedUri != null && savedFrames > 0) {
+            timeline.addClip(savedName, savedFrames)
+            timeline.setFrame(savedPlayhead)
+        }
         val tlHeight = (155 * resources.displayMetrics.density).toInt()
         root.addView(timeline, LinearLayout.LayoutParams(-1, tlHeight))
         setContentView(root)
@@ -242,15 +299,35 @@ class MainActivity : Activity() {
                 MPVLib.attachSurface(holder.surface)
                 MPVLib.setOptionString("vo", "gpu")
                 MPVLib.setOptionString("force-window", "yes")
+                surfaceReady = true
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
                 MPVLib.setPropertyString("android-surface-size", w.toString() + "x" + h.toString())
+                if (w > 0 && h > 0) {
+                    if (!loaded) {
+                        loadSaved()
+                    } else if (!playing) {
+                        val sec = timeline.playheadFrame.toDouble() / FPS
+                        MPVLib.command(arrayOf("seek", sec.toString(), "absolute+exact"))
+                    }
+                }
             }
             override fun surfaceDestroyed(holder: SurfaceHolder) {
+                surfaceReady = false
                 MPVLib.setOptionString("force-window", "no")
                 MPVLib.detachSurface()
             }
         })
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (::timeline.isInitialized) saveState()
+        if (playing) {
+            playing = false
+            playBtn.text = "Play"
+            MPVLib.setPropertyBoolean("pause", true)
+        }
     }
 
     override fun onDestroy() {
@@ -262,6 +339,10 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != 1 || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
+        try {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: Exception) {
+        }
         var name = "clip"
         var size = 0L
         val cursor = contentResolver.query(uri, null, null, null, null)
@@ -285,24 +366,15 @@ class MainActivity : Activity() {
         val mb = String.format("%.1f", size / 1048576.0)
         baseInfo = name + "  |  " + mb + " MB  |  " + timecode(frames)
         info.text = baseInfo
+        timeline.clips.clear()
         timeline.addClip(name, frames)
-        try {
-            val pfd = contentResolver.openFileDescriptor(uri, "r")
-            val fd = pfd!!.detachFd()
-            MPVLib.command(arrayOf("loadfile", "fd://" + fd.toString()))
-            MPVLib.setPropertyBoolean("pause", true)
-            loaded = true
-            playing = false
-            playBtn.text = "Play"
-            handler.postDelayed({
-                val codec = MPVLib.getPropertyString("video-codec") ?: "?"
-                val w = MPVLib.getPropertyInt("width") ?: 0
-                val h = MPVLib.getPropertyInt("height") ?: 0
-                info.text = baseInfo + "  |  " + codec + " " + w + "x" + h
-                MPVLib.command(arrayOf("seek", "0", "absolute+exact"))
-            }, 1500)
-        } catch (e: Exception) {
-            info.text = baseInfo + "  |  LOAD NAHI HUA: " + e.message
-        }
+        timeline.setFrame(0)
+        savedUri = uri.toString()
+        savedName = name
+        savedFrames = frames
+        savedPlayhead = 0
+        loaded = false
+        saveState()
+        loadSaved()
     }
 }
