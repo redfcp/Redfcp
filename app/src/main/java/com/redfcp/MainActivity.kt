@@ -17,15 +17,13 @@ import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import dev.jdtech.mpv.MPVLib
+import java.util.concurrent.Executors
 
 val FPS = 24
 
@@ -39,20 +37,6 @@ fun timecode(frame: Int): String {
 }
 
 data class Clip(val track: Int, var startFrame: Int, var durFrames: Int, val name: String, var srcStart: Int = 0)
-
-class PreviewView(ctx: Context) : SurfaceView(ctx) {
-    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
-        val maxW = MeasureSpec.getSize(widthSpec)
-        val maxH = MeasureSpec.getSize(heightSpec)
-        var w = maxW
-        var h = w * 9 / 16
-        if (h > maxH) {
-            h = maxH
-            w = h * 16 / 9
-        }
-        setMeasuredDimension(w, h)
-    }
-}
 
 class TimelineView(ctx: Context) : View(ctx) {
     val clips = mutableListOf<Clip>()
@@ -366,7 +350,6 @@ class TimelineView(ctx: Context) : View(ctx) {
 class MainActivity : Activity() {
 
     companion object {
-        var mpvStarted = false
         init {
             System.loadLibrary("engine")
         }
@@ -374,7 +357,6 @@ class MainActivity : Activity() {
 
     var playing = false
     var loaded = false
-    var surfaceReady = false
     var baseInfo = ""
     var savedUri: String? = null
     var savedName = ""
@@ -383,47 +365,55 @@ class MainActivity : Activity() {
     var savedClips = ""
     var playStartClock = 0L
     var playStartFrame = 0
-    var activeClipStart = -999
+    var lastShownFrame = -999
+    var frameBusy = false
+    var pendingFrame = -1
     val handler = Handler(Looper.getMainLooper())
+    val bg = Executors.newSingleThreadExecutor()
     lateinit var timeline: TimelineView
     lateinit var info: TextView
     lateinit var playBtn: Button
-    lateinit var blackOverlay: View
     lateinit var frameView: ImageView
     external fun engineVersion(): String
-    external fun engineProbe(fd: Int): String
-    external fun engineFrame(fd: Int, seconds: Double): IntArray?
-
-    fun showEngineFrame(seconds: Double) {
-        val uriStr = savedUri ?: return
-        try {
-            val pfd = contentResolver.openFileDescriptor(Uri.parse(uriStr), "r")
-            val fd = pfd!!.detachFd()
-            val data = engineFrame(fd, seconds) ?: return
-            val w = data[0]
-            val h = data[1]
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            bmp.setPixels(data, 2, w, 0, 0, w, h)
-            frameView.setImageBitmap(bmp)
-            frameView.visibility = View.VISIBLE
-        } catch (e: Exception) {
-            info.text = baseInfo + "  |  Frame nahi aaya"
-        }
-    }
+    external fun engineOpen(fd: Int): String
+    external fun engineFrame(seconds: Double): IntArray?
 
     fun showFrame(frame: Int) {
-        if (!loaded || !::blackOverlay.isInitialized) return
+        if (!loaded || !::frameView.isInitialized) return
         val clip = timeline.clipAt(frame)
         if (clip == null) {
-            blackOverlay.visibility = View.VISIBLE
-            MPVLib.setPropertyBoolean("pause", true)
-            activeClipStart = -999
-        } else {
-            blackOverlay.visibility = View.GONE
-            val srcFrame = clip.srcStart + (frame - clip.startFrame)
-            MPVLib.command(arrayOf("seek", (srcFrame.toDouble() / FPS).toString(), "absolute+exact"))
-            if (!playing) MPVLib.setPropertyBoolean("pause", true)
-            activeClipStart = clip.startFrame
+            frameView.visibility = View.GONE
+            lastShownFrame = frame
+            return
+        }
+        val srcFrame = clip.srcStart + (frame - clip.startFrame)
+        if (srcFrame == lastShownFrame) return
+        if (frameBusy) {
+            pendingFrame = frame
+            return
+        }
+        frameBusy = true
+        bg.execute {
+            val data = try {
+                engineFrame(srcFrame.toDouble() / FPS)
+            } catch (e: Exception) {
+                null
+            }
+            handler.post {
+                frameBusy = false
+                if (data != null) {
+                    val w = data[0]
+                    val h = data[1]
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    bmp.setPixels(data, 2, w, 0, 0, w, h)
+                    frameView.setImageBitmap(bmp)
+                    frameView.visibility = View.VISIBLE
+                    lastShownFrame = srcFrame
+                }
+                val pf = pendingFrame
+                pendingFrame = -1
+                if (pf >= 0) showFrame(pf)
+            }
         }
     }
 
@@ -440,25 +430,8 @@ class MainActivity : Activity() {
             }
             timeline.setFrame(frame)
             timeline.followPlayhead()
-            val clip = timeline.clipAt(frame)
-            if (clip == null) {
-                if (activeClipStart != -999) {
-                    blackOverlay.visibility = View.VISIBLE
-                    MPVLib.setPropertyBoolean("pause", true)
-                    activeClipStart = -999
-                }
-            } else if (clip.startFrame != activeClipStart) {
-                blackOverlay.visibility = View.GONE
-                val srcFrame = clip.srcStart + (frame - clip.startFrame)
-                val expected = srcFrame.toDouble() / FPS
-                val pos = MPVLib.getPropertyDouble("time-pos") ?: -1.0
-                if (Math.abs(pos - expected) > 0.12) {
-                    MPVLib.command(arrayOf("seek", expected.toString(), "absolute+exact"))
-                }
-                MPVLib.setPropertyBoolean("pause", false)
-                activeClipStart = clip.startFrame
-            }
-            handler.postDelayed(this, 40)
+            showFrame(frame)
+            handler.postDelayed(this, 20)
         }
     }
 
@@ -467,28 +440,15 @@ class MainActivity : Activity() {
         if (timeline.playheadFrame >= timeline.endFrame()) timeline.setFrame(0)
         playing = true
         playBtn.text = "Pause"
-        frameView.visibility = View.GONE
         playStartClock = SystemClock.elapsedRealtime()
         playStartFrame = timeline.playheadFrame
-        activeClipStart = -999
-        val clip = timeline.clipAt(playStartFrame)
-        if (clip != null) {
-            blackOverlay.visibility = View.GONE
-            val srcFrame = clip.srcStart + (playStartFrame - clip.startFrame)
-            MPVLib.command(arrayOf("seek", (srcFrame.toDouble() / FPS).toString(), "absolute+exact"))
-            MPVLib.setPropertyBoolean("pause", false)
-            activeClipStart = clip.startFrame
-        } else {
-            blackOverlay.visibility = View.VISIBLE
-            MPVLib.setPropertyBoolean("pause", true)
-        }
+        lastShownFrame = -999
         handler.post(tick)
     }
 
     fun stopPlaying() {
         playing = false
         if (::playBtn.isInitialized) playBtn.text = "Play"
-        MPVLib.setPropertyBoolean("pause", true)
         saveState()
     }
 
@@ -506,26 +466,26 @@ class MainActivity : Activity() {
 
     fun loadSaved() {
         val uriStr = savedUri ?: return
-        if (loaded || !surfaceReady) return
-        try {
-            val uri = Uri.parse(uriStr)
-            val pfd = contentResolver.openFileDescriptor(uri, "r")
-            val fd = pfd!!.detachFd()
-            MPVLib.command(arrayOf("loadfile", "fd://" + fd.toString()))
-            MPVLib.setPropertyBoolean("pause", true)
-            loaded = true
-            playing = false
-            playBtn.text = "Play"
-            handler.postDelayed({
-                val codec = MPVLib.getPropertyString("video-codec") ?: "?"
-                val w = MPVLib.getPropertyInt("width") ?: 0
-                val h = MPVLib.getPropertyInt("height") ?: 0
-                info.text = baseInfo + "  |  " + codec + " " + w + "x" + h
-                showFrame(timeline.playheadFrame)
-            }, 1500)
-        } catch (e: Exception) {
-            info.text = "File nahi mili, + dabakar dobara chuno"
-            loaded = false
+        if (loaded) return
+        bg.execute {
+            val result = try {
+                val pfd = contentResolver.openFileDescriptor(Uri.parse(uriStr), "r")
+                val fd = pfd!!.detachFd()
+                engineOpen(fd)
+            } catch (e: Exception) {
+                "File nahi mili"
+            }
+            handler.post {
+                if (result.contains("nahi")) {
+                    info.text = result + ", + dabakar dobara chuno"
+                    loaded = false
+                } else {
+                    loaded = true
+                    info.text = baseInfo + "  |  " + result
+                    lastShownFrame = -999
+                    showFrame(timeline.playheadFrame)
+                }
+            }
         }
     }
 
@@ -557,19 +517,6 @@ class MainActivity : Activity() {
         savedPlayhead = prefs.getInt("playhead", 0)
         savedClips = prefs.getString("clips", "") ?: ""
 
-        if (!mpvStarted) {
-            MPVLib.create(applicationContext)
-            MPVLib.setOptionString("vo", "gpu")
-            MPVLib.setOptionString("gpu-context", "android")
-            MPVLib.setOptionString("gpu-api", "opengl")
-            MPVLib.setOptionString("opengl-es", "yes")
-            MPVLib.setOptionString("hwdec", "no")
-            MPVLib.setOptionString("idle", "yes")
-            MPVLib.setOptionString("keep-open", "yes")
-            MPVLib.init()
-            mpvStarted = true
-        }
-
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Color.rgb(34, 34, 34))
@@ -587,7 +534,7 @@ class MainActivity : Activity() {
             intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             startActivityForResult(intent, 1)
         }
-        topBar.addView(addBtn, LinearLayout.LayoutParams(140, -2))
+        topBar.addView(addBtn, LinearLayout.LayoutParams(140, 100))
 
         val tc = TextView(this)
         tc.text = timecode(savedPlayhead)
@@ -601,7 +548,7 @@ class MainActivity : Activity() {
         playBtn.setOnClickListener {
             if (playing) stopPlaying() else startPlaying()
         }
-        topBar.addView(playBtn, LinearLayout.LayoutParams(210, -2))
+        topBar.addView(playBtn, LinearLayout.LayoutParams(210, 100))
         root.addView(topBar)
 
         timeline = TimelineView(this)
@@ -616,30 +563,31 @@ class MainActivity : Activity() {
                 info.text = "Playhead clip ke beech me rakho, phir Split dabao"
             }
         }
-        toolBar.addView(splitBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        toolBar.addView(splitBtn, LinearLayout.LayoutParams(0, 100, 1f))
         val deleteBtn = Button(this)
         deleteBtn.text = "Delete"
         deleteBtn.setOnClickListener {
             if (timeline.deleteSelected()) {
                 info.text = "Clip delete ho gaya, gap reh gaya"
+                lastShownFrame = -999
                 showFrame(timeline.playheadFrame)
             } else {
                 info.text = "Pehle clip par tap karke select karo"
             }
         }
-        toolBar.addView(deleteBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        toolBar.addView(deleteBtn, LinearLayout.LayoutParams(0, 100, 1f))
         val snapBtn = Button(this)
         snapBtn.text = "Snap: ON"
         snapBtn.setOnClickListener {
             timeline.snapEnabled = !timeline.snapEnabled
             snapBtn.text = if (timeline.snapEnabled) "Snap: ON" else "Snap: OFF"
         }
-        toolBar.addView(snapBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        toolBar.addView(snapBtn, LinearLayout.LayoutParams(0, 100, 1f))
         root.addView(toolBar)
 
         info = TextView(this)
         info.setTextColor(Color.LTGRAY)
-        info.textSize = 13f
+        info.textSize = 11f
         info.gravity = Gravity.CENTER
         if (savedUri != null && savedFrames > 0) {
             baseInfo = savedName + "  |  " + timecode(savedFrames)
@@ -652,17 +600,8 @@ class MainActivity : Activity() {
 
         val previewBox = FrameLayout(this)
         previewBox.setBackgroundColor(Color.BLACK)
-        val preview = PreviewView(this)
-        val pParams = FrameLayout.LayoutParams(-2, -2)
-        pParams.gravity = Gravity.CENTER
-        previewBox.addView(preview, pParams)
-        blackOverlay = View(this)
-        blackOverlay.setBackgroundColor(Color.BLACK)
-        blackOverlay.visibility = View.GONE
-        previewBox.addView(blackOverlay, FrameLayout.LayoutParams(-1, -1))
         frameView = ImageView(this)
-        frameView.scaleType = ImageView.ScaleType.CENTER_CROP
-        frameView.visibility = View.GONE
+        frameView.scaleType = ImageView.ScaleType.FIT_CENTER
         previewBox.addView(frameView, FrameLayout.LayoutParams(-1, -1))
         root.addView(previewBox, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -670,17 +609,13 @@ class MainActivity : Activity() {
         timeline.onScrub = { f ->
             if (playing) stopPlaying()
             showFrame(f)
-            val clip = timeline.clipAt(f)
-            if (clip != null) {
-                val srcFrame = clip.srcStart + (f - clip.startFrame)
-                showEngineFrame(srcFrame.toDouble() / FPS)
-            } else {
-                frameView.visibility = View.GONE
-            }
         }
         timeline.onChanged = {
             saveState()
-            if (!playing) showFrame(timeline.playheadFrame)
+            if (!playing) {
+                lastShownFrame = -999
+                showFrame(timeline.playheadFrame)
+            }
         }
         if (savedUri != null && savedFrames > 0) {
             if (savedClips.isNotEmpty()) {
@@ -694,34 +629,11 @@ class MainActivity : Activity() {
             if (timeline.clips.isEmpty()) timeline.addClip(savedName, savedFrames)
             timeline.setFrame(savedPlayhead)
         }
-        val tlHeight = (155 * resources.displayMetrics.density).toInt()
+        val tlHeight = (100 * resources.displayMetrics.density).toInt()
         root.addView(timeline, LinearLayout.LayoutParams(-1, tlHeight))
         setContentView(root)
         hideSystemBars()
-
-        preview.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                MPVLib.attachSurface(holder.surface)
-                MPVLib.setOptionString("vo", "gpu")
-                MPVLib.setOptionString("force-window", "yes")
-                surfaceReady = true
-                if (loaded) {
-                    handler.postDelayed({ showFrame(timeline.playheadFrame) }, 400)
-                }
-            }
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
-                MPVLib.setPropertyString("android-surface-size", w.toString() + "x" + h.toString())
-                if (w > 0 && h > 0 && !loaded) {
-                    loadSaved()
-                }
-            }
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                surfaceReady = false
-                MPVLib.setOptionString("vo", "null")
-                MPVLib.setOptionString("force-window", "no")
-                MPVLib.detachSurface()
-            }
-        })
+        loadSaved()
     }
 
     override fun onBackPressed() {
@@ -775,15 +687,8 @@ class MainActivity : Activity() {
         savedName = name
         savedFrames = frames
         savedPlayhead = 0
-        try {
-            val pfd2 = contentResolver.openFileDescriptor(uri, "r")
-            val fd2 = pfd2!!.detachFd()
-            baseInfo = baseInfo + "  |  " + engineProbe(fd2)
-            info.text = baseInfo
-        } catch (e: Exception) {
-            info.text = baseInfo + "  |  Engine jaanch fail"
-        }
         loaded = false
+        lastShownFrame = -999
         saveState()
         loadSaved()
     }
