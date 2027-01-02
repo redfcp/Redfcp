@@ -483,7 +483,7 @@ class MainActivity : Activity() {
                 .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .build())
-            .setBufferSizeInBytes(Math.max(minBuf, 192000))
+            .setBufferSizeInBytes(Math.max(minBuf, 48000))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         audioTrack = track
